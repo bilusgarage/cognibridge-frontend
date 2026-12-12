@@ -1,3 +1,6 @@
+// CogniBridge - frontend
+// SolidJS + Vite + SolidJS
+
 // 1. IMPORTS
 // We import functions from 'solid-js':
 // - createSignal: creates reactive variables (state) that re-render parts of the screen when changed.
@@ -10,6 +13,51 @@ import './App.css';
 
 // The URL of our Rust backend endpoint where photos are uploaded.
 const BACKEND_URL = 'http://localhost:3001/api/scan';
+
+// Max compressed JPEG size (~1.9 MB) to stay safely under Axum's 2 MB multipart body limit.
+const MAX_IMAGE_BYTES = Math.floor(1.9 * 1024 * 1024);
+
+const canvasToJpegBlob = (canvas: HTMLCanvasElement, quality: number) =>
+	new Promise<Blob | null>((resolve) => {
+		canvas.toBlob(resolve, 'image/jpeg', quality);
+	});
+
+// Captures the current video frame and compresses it to JPEG guaranteed to fit under MAX_IMAGE_BYTES.
+const captureCompressedJpeg = async (video: HTMLVideoElement): Promise<Blob> => {
+	let width = video.videoWidth || 1280;
+	let height = video.videoHeight || 720;
+	let quality = 0.92;
+
+	const canvas = document.createElement('canvas');
+	const ctx = canvas.getContext('2d');
+	if (!ctx) {
+		throw new Error('Failed to create canvas 2D context');
+	}
+
+	while (true) {
+		canvas.width = width;
+		canvas.height = height;
+		ctx.drawImage(video, 0, 0, width, height);
+
+		const blob = await canvasToJpegBlob(canvas, quality);
+		if (!blob) {
+			throw new Error('Failed to generate image file blob from video stream');
+		}
+
+		if (blob.size <= MAX_IMAGE_BYTES || width <= 320) {
+			return blob;
+		}
+
+		// First lower JPEG quality (keeping text crisp enough for OCR); if still too large, scale down.
+		if (quality > 0.55) {
+			quality = Math.max(0.55, Number((quality - 0.1).toFixed(2)));
+		} else {
+			width = Math.round(width * 0.8);
+			height = Math.round(height * 0.8);
+			quality = 0.8;
+		}
+	}
+};
 
 // The main App component function.
 function App() {
@@ -82,25 +130,8 @@ function App() {
 			// Step 1: Freeze the camera feed by pausing the video element
 			videoRef.pause();
 
-			// Step 2: Create an off-screen HTML canvas to extract the current video frame as an image
-			const canvas = document.createElement('canvas');
-			canvas.width = videoRef.videoWidth || 1280; // Set canvas size to match actual camera resolution
-			canvas.height = videoRef.videoHeight || 720;
-			const ctx = canvas.getContext('2d');
-			if (!ctx) {
-				throw new Error('Failed to create canvas 2D context');
-			}
-			// Draw the frozen video frame onto the canvas
-			ctx.drawImage(videoRef, 0, 0, canvas.width, canvas.height);
-
-			// Step 3: Convert the canvas pixel drawing into a compressed JPEG image file (Blob)
-			const blob = await new Promise<Blob | null>((resolve) => {
-				canvas.toBlob(resolve, 'image/jpeg', 0.92); // 92% JPEG quality
-			});
-
-			if (!blob) {
-				throw new Error('Failed to generate image file blob from video stream');
-			}
+			// Step 2 & 3: Capture the frozen frame onto an off-screen canvas and compress to JPEG (< 2 MB)
+			const blob = await captureCompressedJpeg(videoRef);
 
 			// Step 4: Package the photo into FormData (standard format for uploading files via HTTP)
 			const formData = new FormData();
